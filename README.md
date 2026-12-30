@@ -52,7 +52,7 @@ git push -u origin main
 
 搜尋 `TODO` 即可找到：
 
-- 大頭照 `assets/avatar.jpg`
+- 大頭照 `assets/avatar.jpg`（正方形，至少 480×480；放進去就會顯示在名字上方，沒放時顯示「N」）
 - 履歷 PDF（放好後在 Hero 加「下載履歷」按鈕）
 - LinkedIn 網址
 - 工作成果數字：載入速度改善、錯誤發現時間、追蹤涵蓋範圍（有實際數字再補）
