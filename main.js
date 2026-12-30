@@ -5,7 +5,7 @@ const instant = () => !G || reduceMQ.matches;
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
-if (G) G.registerPlugin(window.ScrollTrigger, window.Flip);
+if (G) G.registerPlugin(window.ScrollTrigger);
 // 平滑捲動用 JS 做，不放在 CSS：CSS 的 scroll-behavior: smooth 會讓 ScrollTrigger 量錯位置（在頁面中段重新整理後插圖不播放）
 document.addEventListener('click', e => {
   const a = e.target.closest('a[href^="#"]');
@@ -67,13 +67,46 @@ function setInert(on) {
     .forEach(el => { el.inert = on; });
 }
 
+// 打開：白色底板從左側文字卡直接變成彈窗大小；關閉時縮回那張卡
+// 變形的是一層獨立底板（量位置和大小，不用 scale），圓角不會被拉歪，內容也不會被拉伸
+const sheet = document.createElement('div');
+sheet.className = 'sheet';
+sheet.hidden = true;
+document.body.append(sheet);
+const box = r => ({ left: r.left, top: r.top, width: r.width, height: r.height });
+let morph; // 正在跑的底板動畫；開下一個之前整條停掉，舊的收尾不會把新的底板藏起來
+
 function flip(card, change) {
-  if (instant()) { change(); return; }
-  const state = window.Flip.getState(card);
-  change();
-  window.Flip.from(state, { duration: .4, ease: 'power3.inOut', scale: true });
-  // 外框變形時內容先隱藏，避免 scale 拉伸文字
-  G.fromTo(card.children, { opacity: 0 }, { opacity: 1, duration: .18, delay: .24, overwrite: true });
+  const opening = !card.classList.contains('is-open');
+  if (instant() || (!opening && !card._body)) return change(); // 開的時候是減少動態，沒記到卡片位置，就直接關
+  if (morph) morph.progress(1).kill(); // 先讓上一段跑完收尾（清掉 is-morphing），再開始新的
+  G.killTweensOf(sheet);
+  if (opening) {
+    const row = card.getBoundingClientRect();
+    const from = $('.card-body', card).getBoundingClientRect();
+    card._body = { dx: from.left - row.left, dy: from.top - row.top, width: from.width, height: from.height }; // 關閉時縮回同一張卡
+    change();
+    const to = card.getBoundingClientRect();
+    card.classList.add('is-morphing'); // 底板負責白底，彈窗本身先透明
+    sheet.hidden = false;
+    morph = G.timeline({ onComplete: () => { card.classList.remove('is-morphing'); sheet.hidden = true; } })
+      .fromTo(sheet, { ...box(from), borderRadius: 20, boxShadow: '0 1px 2px rgba(31,27,36,.06)' }, { ...box(to), borderRadius: 14, boxShadow: '0 24px 60px rgba(31,27,36,.16)', duration: .42, ease: 'power3.out', clearProps: 'boxShadow' });
+    G.fromTo($$('.card-body > *, .card-more > *, .card-close', card), { opacity: 0, y: 14 }, // 整塊一起出現，不會先露出空框
+      { opacity: 1, y: 0, duration: .3, ease: 'power2.out', stagger: .04, delay: .12, clearProps: 'opacity,transform' });
+  } else {
+    const from = card.getBoundingClientRect();
+    const ph = placeholder.getBoundingClientRect(), b = card._body; // 那張卡原本的位置
+    const back = { left: ph.left + b.dx, top: ph.top + b.dy, width: b.width, height: b.height };
+    card.classList.add('is-morphing');
+    sheet.hidden = false;
+    G.set(sheet, { ...box(from), borderRadius: 14, opacity: 1 });
+    G.to(card, { opacity: 0, duration: .15 });
+    // 先把那一排放回原位，底板邊縮回去邊變透明，那一排就從底板裡露出來
+    morph = G.timeline({ onComplete: () => { sheet.hidden = true; G.set(sheet, { clearProps: 'opacity' }); } })
+      .add(() => { change(); card.classList.remove('is-morphing'); G.killTweensOf(card, 'opacity'); G.set(card, { clearProps: 'opacity' }); }, .15) // 被提前跑完時，淡出也要一起停
+      .to(sheet, { ...box(back), borderRadius: 20, duration: .36, ease: 'power3.out' })
+      .to(sheet, { opacity: 0, duration: .3, ease: 'power1.in' }, '<.06');
+  }
 }
 
 // Stage the focus：其他卡片變暗退後
@@ -85,7 +118,7 @@ function dimOthers(on) {
 }
 
 function openWork(card) {
-  if (openCard) return;
+  if (openCard || card.classList.contains('is-open')) return; // 還在播關閉動畫
   openCard = card;
   placeholder = document.createElement('div');
   placeholder.className = 'card-ph';
@@ -114,14 +147,16 @@ function closeWork() {
   const card = openCard;
   if (!card) return;
   setInert(false);
+  const ph = placeholder; // 關閉動畫播完才移除，期間若又打開別張，不會刪錯
+  const toggle = $('.card-toggle', card);
   flip(card, () => {
     card.classList.remove('is-open');
     card.removeAttribute('role');
     card.removeAttribute('aria-modal');
-    placeholder.remove();
+    ph.remove();
+    toggle.focus({ preventScroll: true }); // 彈窗裡的「看全部」是隱藏的，回到那一排才能聚焦
   });
   dimOthers(false);
-  const toggle = $('.card-toggle', card);
   toggle.setAttribute('aria-expanded', 'false');
   if (instant()) backdrop.hidden = true;
   else G.to(backdrop, { opacity: 0, duration: .2, onComplete: () => { backdrop.hidden = true; } });
@@ -130,12 +165,11 @@ function closeWork() {
   grid.classList.add('calm');
   setTimeout(() => addEventListener('pointermove', () => grid.classList.remove('calm'), { once: true }), 450);
   openCard = null;
-  toggle.focus({ preventScroll: true });
 }
 
 grid.addEventListener('click', e => {
   if (e.target.closest('.card-close')) return closeWork();
-  const toggle = e.target.closest('.card-toggle');
+  const toggle = e.target.closest('.card-toggle') || e.target.closest('.card:not(.is-open) .card-side'); // 點手機截圖也能打開
   if (toggle) openWork(toggle.closest('.card'));
 });
 backdrop.addEventListener('click', closeWork);
@@ -143,55 +177,6 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (openCard) closeWork(); else closeMenu();
 });
-
-/* ---------- Skills：膠囊滑到哪一組，那組卡片就聚焦（前緣先動、後緣跟上） ---------- */
-const tabs = $$('.tabs button');
-const skGrid = $('.sk-grid');
-const pill = $('.pill');
-let edges = { l: 0, r: 0 };
-let glide;
-
-function placePill(tab) {
-  edges = { l: tab.offsetLeft, r: tab.offsetLeft + tab.offsetWidth };
-  pill.style.width = tab.offsetWidth + 'px';
-  if (G) G.set(pill, { x: edges.l, scaleX: 1 }); // 交給 GSAP 管 transform，避免快取不同步
-  else pill.style.transform = `translateX(${edges.l}px)`;
-}
-
-function glideTo(tab) {
-  if (instant()) return placePill(tab);
-  glide?.kill();
-  const from = { ...edges };
-  const to = { l: tab.offsetLeft, r: tab.offsetLeft + tab.offsetWidth };
-  const base = from.r - from.l;
-  pill.style.width = base + 'px';
-  const right = to.l > from.l;
-  const lag = .07;
-  const render = () => G.set(pill, { x: edges.l, scaleX: (edges.r - edges.l) / base });
-  glide = G.timeline({ onUpdate: render, onComplete: () => placePill(tab) })
-    .to(edges, { r: to.r, duration: .26, ease: 'power3.out' }, right ? 0 : lag)
-    .to(edges, { l: to.l, duration: .26, ease: 'power3.out' }, right ? lag : 0);
-}
-
-function selectTab(tab) {
-  if (tab.getAttribute('aria-pressed') === 'true') return;
-  const group = tab.dataset.group;
-  tabs.forEach(t => t.setAttribute('aria-pressed', t === tab));
-  skGrid.classList.toggle('has-focus', group !== 'all');
-  $$('.sk', skGrid).forEach(sk => sk.classList.toggle('is-focus', sk.dataset.group === group));
-  glideTo(tab);
-}
-
-tabs.forEach(tab => tab.addEventListener('click', () => selectTab(tab)));
-// 點卡片本身也能聚焦；再點一次回到全部
-skGrid.addEventListener('click', e => {
-  const sk = e.target.closest('.sk');
-  if (sk) selectTab(tabs.find(t => t.dataset.group === (sk.classList.contains('is-focus') ? 'all' : sk.dataset.group)));
-});
-const syncPill = () => placePill(tabs.find(t => t.getAttribute('aria-pressed') === 'true'));
-document.fonts?.ready.then(syncPill);
-syncPill();
-addEventListener('resize', () => { glide?.kill(); syncPill(); });
 
 /* ---------- Pulse to confirm：複製 email ---------- */
 const copyBtn = $('.copy');
@@ -208,14 +193,14 @@ copyBtn.addEventListener('click', async () => {
     copyText.textContent = '已複製';
     copyStatus.textContent = 'Email 已複製到剪貼簿';
   } catch {
-    getSelection().selectAllChildren($('.contact-mail')); // 先幫忙選好，使用者只要按複製
+    getSelection().selectAllChildren($('.mail-text')); // 先幫忙選好，使用者只要按複製
     copyText.textContent = '請手動複製';
     copyStatus.textContent = '無法存取剪貼簿，請手動選取 email';
   }
   clearTimeout(copyTimer);
   copyTimer = setTimeout(() => {
     copyBtn.classList.remove('is-swapped');
-    copyText.textContent = '複製 email';
+    copyText.textContent = '點一下複製';
   }, 1800);
 });
 
@@ -224,23 +209,53 @@ if (G) {
   const mm = G.matchMedia();
 
   mm.add('(prefers-reduced-motion: no-preference)', () => {
-    // Hero 名字：進場一次
-    G.from('.hero-name .mask > span', { yPercent: 110, duration: .7, ease: 'power4.out', stagger: .08, delay: .1 });
-
-    // 「30 秒認識我」逐行出現
-    G.from('.facts li', { opacity: 0, x: -8, duration: .35, stagger: .06, ease: 'power2.out', delay: .35 });
+    // Hero 開場：名字逐字升起，一道波浪放大掃過，接著依閱讀順序帶出 職稱 → 標語 → 按鈕 → 30 秒認識我 → 往下看作品
+    const name = $('.hero-name');
+    name.setAttribute('aria-label', name.textContent.replace(/\s+/g, ' ').trim());
+    const chars = [];
+    $$('.mask > span', name).forEach(line => {
+      const text = line.textContent;
+      line.textContent = '';
+      line.setAttribute('aria-hidden', 'true'); // 拆成單字後螢幕閱讀器改讀 h1 的 aria-label
+      for (const c of text) {
+        if (c === ' ') { line.append(' '); continue; }
+        const ch = document.createElement('span');
+        ch.className = 'ch';
+        ch.textContent = c;
+        line.append(ch);
+        chars.push(ch);
+      }
+    });
+    const wave = () => G.to(chars, {
+      keyframes: [{ scale: 1.18, yPercent: -8, duration: .22, ease: 'power2.out' }, { scale: 1, yPercent: 0, duration: .35, ease: 'power2.inOut' }],
+      stagger: .05, transformOrigin: '50% 100%',
+    });
+    const intro = G.timeline({ delay: .1 })
+      .from(chars, { yPercent: 110, duration: .6, ease: 'power4.out', stagger: .035 })
+      .from('.avatar', { opacity: 0, scale: .92, duration: .45, ease: 'power2.out' }, 0)
+      .set('.hero-name .mask', { overflow: 'visible' }) // 放大時字會超出遮罩，揭露完才放開
+      .add(wave())
+      .from('.hero-job, .hero-tagline', { opacity: 0, y: 8, duration: .4, ease: 'power2.out' }, .45) // 跟名字一起出現，不等波浪播完
+      .from('.hero-cta', { opacity: 0, y: 8, duration: .35, ease: 'power2.out' }, '>-.2')
+      .from('.facts li', { opacity: 0, x: -8, duration: .35, stagger: .07, ease: 'power2.out' }, '>-.1')
+      .from('.scroll-cue', { opacity: 0, duration: .3 }, 1.5)
+      .to('.scroll-cue svg', { y: 4, duration: .35, ease: 'power1.inOut', yoyo: true, repeat: 5 }); // 彈三下就停
 
     // 只在看得到時播放的循環動畫
-    const loopWhenVisible = (trigger, tl) => window.ScrollTrigger.create({
-      trigger, start: 'top bottom', end: 'bottom top',
-      onToggle: self => (self.isActive ? tl.play() : tl.pause()),
-    });
+    // 捲到時播一次就停在結果；之後由示範按鈕重播，不再自己一直循環
+    // 只在看得到時播放的循環動畫
+    const loopWhenVisible = (trigger, tl) => {
+      window.ScrollTrigger.create({
+        trigger, start: 'top bottom', end: 'bottom top',
+        onToggle: self => (self.isActive ? tl.play() : tl.pause()),
+      });
+    };
 
     // 作品插圖
     const chat = $('.illo-chat');
     if (chat) {
       const q = $('.q', chat), a = $('.a', chat);
-      const tl = G.timeline({ paused: true, repeat: -1, repeatDelay: 1.2 })
+      const tl = G.timeline({ paused: true, repeat: -1, repeatDelay: .3 })
         // 提問泡泡出現時放大、橘框亮起，停一下
         .from(q, { opacity: 0, y: 6, duration: .3 })
         .to(q, { scale: 1.06, transformOrigin: '50% 50%', duration: .2, ease: 'back.out(2)' }, '-=.1')
@@ -258,7 +273,7 @@ if (G) {
         .from($('.dot', chat), { scale: 0, transformOrigin: '50% 50%', duration: .25, ease: 'back.out(3)' })
         .to(a, { scale: 1, duration: .25, ease: 'power2.out' }, '+=.5')
         .to($('.hl', a), { opacity: 0, duration: .25 }, '<')
-        .to([q, a], { opacity: 0, duration: .3 }, '+=1.4');
+        .to([q, a], { opacity: 0, duration: .3 }, '+=3'); // 完整畫面多停一會，空白只留一瞬間
       loopWhenVisible(chat, tl);
     }
     const golf = $('.illo-golf');
@@ -331,35 +346,9 @@ if (G) {
     $$('li', tl).forEach(li => {
       window.ScrollTrigger.create({ trigger: li, start: 'top 70%', toggleClass: 'is-on' });
     });
-    return () => tl.classList.remove('tl-anim');
+    return () => { tl.classList.remove('tl-anim'); };
   });
 
   // 磁吸按鈕：只給有游標的裝置
-  mm.add('(prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine)', () => {
-    const cleanups = $$('.magnetic').map(btn => {
-      const label = $('.btn-label', btn);
-      const q = (el, prop) => G.quickTo(el, prop, { duration: .35, ease: 'power3.out' });
-      const bx = q(btn, 'x'), by = q(btn, 'y'), br = q(btn, 'rotation');
-      const lx = q(label, 'x'), ly = q(label, 'y'), lr = q(label, 'rotation');
-      let rect;
-      const enter = () => { rect = btn.getBoundingClientRect(); }; // 進入時快取，避免位移後回饋迴圈
-      const move = e => {
-        rect ||= btn.getBoundingClientRect();
-        const dx = e.clientX - (rect.left + rect.width / 2);
-        const dy = e.clientY - (rect.top + rect.height / 2);
-        bx(dx * .22); by(dy * .3); br(dx * .03);
-        lx(dx * .12); ly(dy * .16); lr(dx * .06); // 文字傾斜幅度比按鈕大
-      };
-      const leave = () => { rect = null; [bx, by, br, lx, ly, lr].forEach(f => f(0)); };
-      btn.addEventListener('pointerenter', enter);
-      btn.addEventListener('pointermove', move);
-      btn.addEventListener('pointerleave', leave);
-      return () => {
-        btn.removeEventListener('pointerenter', enter);
-        btn.removeEventListener('pointermove', move);
-        btn.removeEventListener('pointerleave', leave);
-      };
-    });
-    return () => cleanups.forEach(f => f());
-  });
 }
+
